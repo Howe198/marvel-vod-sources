@@ -1,0 +1,53 @@
+name: 每日维护点播源清单
+
+on:
+  schedule:
+    # 每天北京时间 04:17（UTC 20:17）。避开整点，减少 GitHub 定时任务的排队延迟。
+    - cron: '17 20 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '只跑检测、不写文件'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: vod-sources-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    # 必须用 ubuntu-latest：macOS runner 按 10 倍计费，且本仓库是公开的，Linux 完全免费不限额。
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 跑清单维护
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            node scripts/update.mjs --dry-run
+          else
+            node scripts/update.mjs
+          fi
+
+      - name: 提交变更
+        if: ${{ inputs.dry_run != 'true' }}
+        run: |
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "无变更，跳过提交"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add sources.json state.json candidates.json report.md
+          git commit -m "chore: 每日维护点播源清单 $(date -u +%F)"
+          git push
