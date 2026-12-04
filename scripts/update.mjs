@@ -132,18 +132,24 @@ async function main() {
 
   const existingKeys = new Set(sources.map((s) => normalize(s.url)));
   const droppedKeys = new Set(dropped.map((d) => normalize(d.url)));
+  // 人工拒绝过的候选永不再进待审核区（由 scripts/promote.mjs --reject 写入）
+  const blockedKeys = new Set((state.blocked || []).map((b) => normalize(b.url)));
+  const blockedHosts = new Set((state.blocked || []).map((b) => hostOf(b.url)).filter(Boolean));
   // 刚被移出的源不再立刻加回来，避免「删了又加」来回抖
   const fresh = [];
   let sameHostSkipped = 0;
+  let blockedSkipped = 0;
   for (const c of candidates) {
     const k = normalize(c.url);
     const h = hostOf(c.url);
     if (existingKeys.has(k) || droppedKeys.has(k)) continue;
+    if (blockedKeys.has(k) || (h && blockedHosts.has(h))) { blockedSkipped++; continue; }
     if (h && (liveHosts.has(h) || droppedHosts.has(h))) { sameHostSkipped++; continue; }
     fresh.push(c);
   }
   log(`  去重后候选 ${candidates.length} 个，其中清单里没有的 ${fresh.length} 个`
-    + (sameHostSkipped ? `（另有 ${sameHostSkipped} 个因同域名不同路径被跳过）` : ''));
+    + (sameHostSkipped ? `（另有 ${sameHostSkipped} 个因同域名不同路径被跳过）` : '')
+    + (blockedSkipped ? `（另有 ${blockedSkipped} 个已被人工拉黑）` : ''));
 
   let pool = fresh;
   if (pool.length > 0) {

@@ -69,6 +69,24 @@ GitHub runner 在美国，**部分采集站对境外 IP 返回 403**，而家宽
 自动加源的风险是上游塞进你无法验证的东西。候选进 `candidates.json` 后，
 人工确认再合并到 `sources.json`，源的选择权留在自己手里。
 
+## 审核候选
+
+`update.mjs` 只负责把候选放进待审核区，**合并必须由人确认后执行**：
+
+```bash
+node scripts/promote.mjs --list          # 列出候选，带当前可用性
+node scripts/promote.mjs 1 3             # 合并第 1、3 个
+node scripts/promote.mjs --all           # 合并全部（失效的自动跳过）
+node scripts/promote.mjs --reject 2      # 拒绝并拉黑，永不再作为候选
+node scripts/promote.mjs --prune         # 清理失效超过 14 天的候选
+```
+
+合并前会重新探测，并检查是否与正式清单同 URL / 同域名 / 同库。
+候选进待审核区后可能已经死了，不能凭当时的 `hits` 合并。
+
+被拒绝的候选写进 `state.json` 的 `blocked`，`update.mjs` 不再把它放进待审核区
+—— 不拉黑的话它每天都会重新出现。
+
 ## 手动跑
 
 ```bash
