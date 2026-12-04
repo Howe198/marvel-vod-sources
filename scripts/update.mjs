@@ -181,7 +181,11 @@ async function main() {
   log(`  本次新增候选 ${added.length} 个（上限 ${MAX_ADD}）`);
 
   // ---------- 3. 写回 ----------
-  const kept = alive.concat(keptDead.map((d) => ({ name: d.name, url: d.url })));
+  // 只写 name + url：探测结果（status/hits/ms/titles）不能进清单。
+  // App 的解析器会忽略多余字段，但片名列表会让清单从 1.6KB 涨到 8.8KB，
+  // 且每天随搜索结果变化 —— 导入时产生无意义的数据。
+  const onlyNameUrl = (s) => ({ name: s.name, url: s.url });
+  const kept = alive.map(onlyNameUrl).concat(keptDead.map(onlyNameUrl));
   if (kept.length === 0) {
     log('\n✗ 探测后无源存活，中止写入（保留原清单）');
     process.exit(1);
@@ -211,6 +215,15 @@ async function main() {
   if (DRY) {
     log('\n（dry-run，未写任何文件）');
     return;
+  }
+
+  // 写盘前自检：清单里只允许 name + url。多余字段说明探测结果漏进来了。
+  for (const s of kept) {
+    const extra = Object.keys(s).filter((k) => k !== 'name' && k !== 'url');
+    if (extra.length) {
+      log(`\n✗ 清单条目 ${s.name} 含多余字段 ${extra.join(',')}，中止写入`);
+      process.exit(1);
+    }
   }
 
   fs.writeFileSync(SOURCES, JSON.stringify(kept, null, 2) + '\n', 'utf8');
