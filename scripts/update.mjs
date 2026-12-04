@@ -73,9 +73,20 @@ async function main() {
 
   const alive = [];
   const dead = [];
+  const geoBlocked = []; // 疑似「只对 runner 的 IP 拒绝」，不算源失效
   for (const p of probed) {
     const key = normalize(p.url);
     const prev = state.fails[key] || { days: 0, last: '' };
+
+    // HTTP 401/403/429 = 源站主动拒绝这个 IP，不是源坏了。
+    // GitHub runner 在美国，部分采集站对境外 IP 返回 403，而家宽/手机网络正常。
+    // 实测：百度云资源在本机 hits=6，在 runner 上 HTTP 403。
+    // 这类源若按「失败」累计 3 天会被误删，而它在手机上一直是好的。
+    if (p.status === 'unreachable' && /^HTTP (401|403|429)\b/.test(p.reason)) {
+      geoBlocked.push(p);
+      continue; // 不动 fail 计数，保持原状
+    }
+
     if (p.status === 'ok') {
       alive.push(p);
       if (prev.days > 0) state.fails[key] = { days: 0, last: day };
@@ -98,6 +109,10 @@ async function main() {
   log(`\n可用 ${alive.length} / 本次失败 ${dead.length}`);
   log(`  其中达到 ${FAIL_DAYS_TO_DROP} 天、移出清单：${dropped.length} 个`);
   log(`  未达阈值、保留观察：${keptDead.length} 个`);
+  if (geoBlocked.length) {
+    log(`  被源站拒绝（403/429 等，疑似 runner IP 被限，不计入失败）：${geoBlocked.length} 个`);
+    for (const g of geoBlocked) log(`    ${g.name}  ${g.reason}`);
+  }
 
   // ---------- 2. 补充候选 ----------
   log('\n--- 2. 补充候选（带护栏）---');
@@ -134,7 +149,13 @@ async function main() {
   if (pool.length > 0) {
     const tested = await mapLimit(pool, CONCURRENCY, async (c) => ({ ...c, ...(await probe(c.url, PROBE_WORD)) }));
     pool = tested.filter((c) => c.status === 'ok' && c.hits > 0);
+    // 被源站拒绝的候选也记一笔：它在 runner 上测不出来，不代表在你的网络上不可用。
+    const blocked = tested.filter((c) => c.status === 'unreachable' && /^HTTP (401|403|429)\b/.test(c.reason));
     log(`  通过探测且搜得到内容：${pool.length} 个`);
+    if (blocked.length) {
+      log(`  另有 ${blocked.length} 个候选被源站拒绝（403/429），无法在 runner 上判定，跳过：`
+        + blocked.map((b) => b.name || b.url).join('、'));
+    }
   }
 
   // 同库去重：先取现有清单的片名指纹
@@ -185,7 +206,10 @@ async function main() {
   // App 的解析器会忽略多余字段，但片名列表会让清单从 1.6KB 涨到 8.8KB，
   // 且每天随搜索结果变化 —— 导入时产生无意义的数据。
   const onlyNameUrl = (s) => ({ name: s.name, url: s.url });
-  const kept = alive.map(onlyNameUrl).concat(keptDead.map(onlyNameUrl));
+  // geoBlocked 的源原样保留：runner 的 IP 被拒不代表它在手机上不可用。
+  const kept = alive.map(onlyNameUrl)
+    .concat(keptDead.map(onlyNameUrl))
+    .concat(geoBlocked.map(onlyNameUrl));
   if (kept.length === 0) {
     log('\n✗ 探测后无源存活，中止写入（保留原清单）');
     process.exit(1);
@@ -246,6 +270,19 @@ async function main() {
   if (keptDead.length) {
     lines.push('## 保留观察（未达 3 天）', '', '| 源 | 连续失败 | 原因 |', '|---|---|---|');
     for (const d of keptDead) lines.push(`| ${d.name} | ${d.failDays} 天 | ${d.reason} |`);
+    lines.push('');
+  }
+  if (geoBlocked.length) {
+    lines.push(
+      '## 被源站拒绝（不计入失败，原样保留）',
+      '',
+      'GitHub runner 在美国，部分采集站对境外 IP 返回 401/403/429。',
+      '这类源在你的网络下通常正常，所以不累计失败天数、不移出清单。',
+      '',
+      '| 源 | 响应 |',
+      '|---|---|'
+    );
+    for (const g of geoBlocked) lines.push(`| ${g.name} | ${g.reason} |`);
     lines.push('');
   }
   if (added.length) {
