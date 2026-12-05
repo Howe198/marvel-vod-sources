@@ -225,13 +225,27 @@ async function main() {
   const candKeys = new Set(oldCandidates.map((c) => normalize(c.url)));
   const mergedCandidates = oldCandidates.concat(added.filter((a) => !candKeys.has(normalize(a.url))));
 
+  // state.added / state.dropped 是「流水账」，每天 append 一次。
+  // 同一个源被移出后又恢复、恢复后又被移出，会在这里留下好几条同名记录；
+  // 候选每天重新出现在待审核区（update 只按 URL 去重 candidates，不看 added），
+  // 同样会让 added 里的同一条源越堆越多。统一按 URL 合并，同 URL 只留最新一条。
+  const mergeByUrl = (list, items) => {
+    const out = (list || []).slice();
+    for (const it of items) {
+      const k = normalize(it.url);
+      const i = out.findIndex((x) => normalize(x.url) === k);
+      if (i >= 0) out[i] = it;
+      else out.push(it);
+    }
+    return out;
+  };
+
   if (dropped.length) {
-    state.dropped = (state.dropped || []).concat(
-      dropped.map((d) => ({ name: d.name, url: d.url, droppedAt: day, reason: d.reason, failDays: d.failDays }))
-    );
+    state.dropped = mergeByUrl(state.dropped,
+      dropped.map((d) => ({ name: d.name, url: d.url, droppedAt: day, reason: d.reason, failDays: d.failDays })));
   }
   if (added.length) {
-    state.added = (state.added || []).concat(added.map((a) => ({ ...a, addedAt: day })));
+    state.added = mergeByUrl(state.added, added.map((a) => ({ ...a, addedAt: day })));
   }
 
   // 只保留仍在清单里的 fail 记录，避免 state.json 无限增长
