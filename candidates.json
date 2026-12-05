@@ -3,18 +3,45 @@
     "name": "暴风资源",
     "url": "https://bfzyapi.com/api.php/provide/vod/",
     "from": "applecms-sources",
-    "hits": 20
+    "firstSeenAt": "2026-12-05",
+    "okDays": 0,
+    "hits": 0,
+    "firstFailedAt": "2026-12-05"
   },
   {
     "name": "优质资源",
     "url": "https://api.yzzy-api.com/inc/apijson.php",
     "from": "applecms-sources",
-    "hits": 1
+    "firstSeenAt": "2026-12-05",
+    "okDays": 0,
+    "hits": 0,
+    "firstFailedAt": "2026-12-05"
   },
   {
     "name": "如意资源",
     "url": "https://cj.rycjapi.com/api.php/provide/vod/",
     "from": "applecms-sources",
-    "hits": 6
+    "firstSeenAt": "2026-12-05",
+    "okDays": 0,
+    "hits": 0,
+    "firstFailedAt": "2026-12-05"
+  },
+  {
+    "name": "光速资源",
+    "url": "https://api.guangsuapi.com/api.php/provide/vod/",
+    "from": "applecms-sources",
+    "firstSeenAt": "2026-12-05",
+    "lastOkAt": "2026-12-05",
+    "okDays": 1,
+    "hits": 7
+  },
+  {
+    "name": "虎牙资源",
+    "url": "https://www.huyaapi.com/api.php/provide/vod/",
+    "from": "applecms-sources",
+    "firstSeenAt": "2026-12-05",
+    "lastOkAt": "2026-12-05",
+    "okDays": 1,
+    "hits": 7
   }
 ]

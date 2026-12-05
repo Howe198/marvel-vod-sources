@@ -1,22 +1,19 @@
-/* 候选审核：把 candidates.json 里通过人工确认的源合并进 sources.json。
+/* 候选审核 / 后悔药：观察池与正式清单的人工兜底。
  *
- * A+C 方案的「C」这一环。update.mjs 只负责把候选放进待审核区，
- * 合并必须由人确认后执行 —— 这个脚本就是那个动作。
+ * 自动模式（scripts/update.mjs）会把观察期满的候选直接转正；
+ * 这个脚本保留人工入口，用于「自动合并难免混进不想要的源」之后的补救。
  *
  * 用法：
- *   node scripts/promote.mjs --list              列出待审核候选（带当前可用性）
- *   node scripts/promote.mjs --all               合并全部（先重新探测，失效的跳过）
- *   node scripts/promote.mjs <序号> [<序号>...]   合并指定序号
- *   node scripts/promote.mjs --reject <序号>...   拒绝并拉黑，永不再作为候选
- *   node scripts/promote.mjs --prune             清理失效超过 N 天的候选
- *
- * 【合并前必做】
- *   · 重新探测：候选进待审核区后可能已经死了，不能凭当时的 hits 合并
- *   · 同域名 / 同库检查：与正式清单重复的一律跳过
+ *   node scripts/promote.mjs --list                 列出观察池候选（okDays / hits / 首次发现）
+ *   node scripts/promote.mjs <序号> [<序号>...]      人工合并指定候选（先重新探测，失效的跳过）
+ *   node scripts/promote.mjs --ban <名称或URL>       把已在正式清单里的源移出并永久拉黑
+ *   node scripts/promote.mjs --reject <序号>...      拒绝观察池里的候选并拉黑
+ *   node scripts/promote.mjs --prune                清理失效超过 14 天的候选
  *
  * 【拉黑】
- *   被拒绝的候选写进 state.json 的 blocked，update.mjs 不再把它放进待审核区。
- *   不拉黑的话，它每天都会重新出现在候选里。
+ *   被 ban / reject 的源写进 state.json 的 blocked，update.mjs 永不再自动加回。
+ * 【合并前必做】
+ *   重新探测；同 URL / 同域名 / 同库检查，与正式清单重复的一律跳过。
  */
 
 import fs from 'node:fs';
@@ -37,6 +34,7 @@ const PRUNE_DAYS = 14; // 候选失效超过这么多天就清掉
 
 const args = process.argv.slice(2);
 const log = (...a) => console.log(...a);
+const today = () => new Date().toISOString().slice(0, 10);
 
 function readJson(file, fallback) {
   try {
@@ -51,13 +49,15 @@ const hostOf = (u) => {
 };
 
 function parseArgs() {
-  const out = { mode: '', picks: [], reject: [] };
+  const out = { mode: '', picks: [], ban: [], reject: [] };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--list') out.mode = 'list';
-    else if (a === '--all') out.mode = 'all';
     else if (a === '--prune') out.mode = 'prune';
-    else if (a === '--reject') {
+    else if (a === '--ban') {
+      out.mode = 'ban';
+      while (args[i + 1] && !args[i + 1].startsWith('--')) out.ban.push(args[++i]);
+    } else if (a === '--reject') {
       out.mode = 'reject';
       while (args[i + 1] && !args[i + 1].startsWith('--')) out.reject.push(Number(args[++i]));
     } else if (!a.startsWith('--') && out.mode === '') {
@@ -68,40 +68,89 @@ function parseArgs() {
   return out;
 }
 
+function writeBack(sources, state, pool) {
+  const snap = {
+    sources: fs.readFileSync(SOURCES, 'utf8'),
+    state: fs.readFileSync(STATE, 'utf8'),
+    pool: fs.existsSync(CANDIDATES) ? fs.readFileSync(CANDIDATES, 'utf8') : null,
+  };
+  fs.writeFileSync(SOURCES, JSON.stringify(sources, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(STATE, JSON.stringify(state, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(CANDIDATES, JSON.stringify(pool, null, 2) + '\n', 'utf8');
+
+  const back = readJson(SOURCES, null);
+  if (!back || JSON.stringify(back) !== JSON.stringify(sources)) {
+    fs.writeFileSync(SOURCES, snap.sources, 'utf8');
+    fs.writeFileSync(STATE, snap.state, 'utf8');
+    if (snap.pool != null) fs.writeFileSync(CANDIDATES, snap.pool, 'utf8');
+    log('✗ 写盘后读回校验失败，已回滚到写前快照');
+    process.exit(1);
+  }
+}
+
 async function main() {
-  const { mode, picks, reject } = parseArgs();
+  const { mode, picks, ban, reject } = parseArgs();
   if (!mode) {
-    log('用法见文件头注释。常用：--list / --all / <序号> / --reject <序号> / --prune');
+    log('用法见文件头注释。常用：--list / <序号> / --ban <名称或URL> / --reject <序号> / --prune');
     process.exit(1);
   }
 
   const sources = readJson(SOURCES, []);
   const state = readJson(STATE, { fails: {}, dropped: [], added: [], blocked: [] });
-  const candidates = readJson(CANDIDATES, []);
+  const pool = readJson(CANDIDATES, []);
   state.blocked = state.blocked || [];
+  state.added = state.added || [];
+  const day = today();
 
-  if (candidates.length === 0 && mode !== 'prune') {
-    log('待审核区是空的，没有可处理的候选。');
+  // ---------- --ban：从正式清单移出并永久拉黑 ----------
+  if (mode === 'ban') {
+    if (!ban.length) {
+      log('没有给出要拉黑的名称或 URL。');
+      process.exit(1);
+    }
+    const wanted = new Set(ban.map((b) => normalize(b)));
+    const hit = sources.filter((s) => wanted.has(normalize(s.url)) || ban.includes(s.name));
+    if (!hit.length) {
+      log(`清单里没有找到：${ban.join('、')}。用 --list 或直接看 sources.json。`);
+      process.exit(1);
+    }
+    const hitKeys = new Set(hit.map((s) => normalize(s.url)));
+    for (const s of hit) {
+      if (!state.blocked.some((b) => normalize(b.url) === normalize(s.url))) {
+        state.blocked.push({ name: s.name, url: s.url, blockedAt: day });
+      }
+      log(`✗ 已移出并拉黑：${s.name}（${s.url}）`);
+    }
+    const newSources = sources.filter((s) => !hitKeys.has(normalize(s.url)));
+    const newPool = pool.filter((c) => !hitKeys.has(normalize(c.url)));
+    writeBack(newSources, state, newPool);
+    log(`\n清单 ${sources.length} → ${newSources.length}，拉黑名单 ${state.blocked.length} 个。`);
+    log('再跑 update.mjs 不会把它加回来。');
+    return;
+  }
+
+  if (pool.length === 0 && mode !== 'prune') {
+    log('观察池是空的，没有可处理的候选。');
     return;
   }
 
   // ---------- 重新探测全部候选 ----------
-  const probed = await mapLimit(candidates, CONCURRENCY, async (c) => ({
+  const probed = await mapLimit(pool, CONCURRENCY, async (c) => ({
     ...c,
     now: await probe(c.url, PROBE_WORD),
   }));
 
   // ---------- --list ----------
   if (mode === 'list') {
-    log(`待审核候选 ${candidates.length} 个：\n`);
+    log(`观察池候选 ${pool.length} 个：\n`);
     probed.forEach((c, i) => {
       const r = c.now;
       const tag = r.status === 'ok' ? (r.hits > 0 ? '可用    ' : '搜不到  ') : r.status === 'invalid' ? '格式不对' : '连不上  ';
-      log(`  [${String(i + 1).padStart(2)}] ${tag} hits=${String(r.hits).padStart(2)}  ${c.name}`);
+      log(`  [${String(i + 1).padStart(2)}] ${tag} okDays=${String(c.okDays || 0).padStart(2)} hits=${String(r.hits).padStart(2)}  ${c.name}`);
       log(`        ${c.url}`);
-      log(`        来源 ${c.from}${r.reason ? ` | ${r.reason}` : ''}`);
+      log(`        来源 ${c.from || '-'} ｜ 首次发现 ${c.firstSeenAt || '-'}${r.reason ? ` | ${r.reason}` : ''}`);
     });
-    log('\n合并：node scripts/promote.mjs <序号>...   全部：--all   拒绝：--reject <序号>...');
+    log('\n合并：node scripts/promote.mjs <序号>...   拒绝：--reject <序号>...   拉黑：--ban <名称或URL>');
     return;
   }
 
@@ -114,43 +163,50 @@ async function main() {
     }
     for (const c of picked) {
       if (!state.blocked.some((b) => normalize(b.url) === normalize(c.url))) {
-        state.blocked.push({ name: c.name, url: c.url, blockedAt: new Date().toISOString().slice(0, 10) });
+        state.blocked.push({ name: c.name, url: c.url, blockedAt: day });
       }
       log(`✗ 拒绝并拉黑：${c.name}（${c.url}）`);
     }
     const pickedKeys = new Set(picked.map((c) => normalize(c.url)));
-    const rest = candidates.filter((c) => !pickedKeys.has(normalize(c.url)));
-    fs.writeFileSync(CANDIDATES, JSON.stringify(rest, null, 2) + '\n', 'utf8');
-    fs.writeFileSync(STATE, JSON.stringify(state, null, 2) + '\n', 'utf8');
-    log(`\n已写回。待审核 ${candidates.length} → ${rest.length}，拉黑 ${state.blocked.length} 个。`);
+    const rest = pool.filter((c) => !pickedKeys.has(normalize(c.url)));
+    writeBack(sources, state, rest);
+    log(`\n已写回。观察池 ${pool.length} → ${rest.length}，拉黑 ${state.blocked.length} 个。`);
     return;
   }
 
   // ---------- --prune ----------
   if (mode === 'prune') {
-    const day = new Date().toISOString().slice(0, 10);
+    const dayMs = Date.parse(day);
     const keep = [];
     const gone = [];
     for (const c of probed) {
       const dead = c.now.status !== 'ok';
       const first = c.firstFailedAt || (dead ? day : null);
-      const ageDays = first ? Math.round((Date.parse(day) - Date.parse(first)) / 86400000) : 0;
-      if (dead && ageDays >= PRUNE_DAYS) gone.push({ ...c, firstFailedAt: first });
-      else keep.push({ ...candidates.find((x) => normalize(x.url) === normalize(c.url)), firstFailedAt: dead ? first : undefined });
+      const age = first ? Math.round((dayMs - Date.parse(first)) / 86400000) : 0;
+      if (dead && age >= PRUNE_DAYS) gone.push({ ...c, firstFailedAt: first });
+      else keep.push(c);
     }
     for (const g of gone) log(`清理 ${g.name}（已失效 ${PRUNE_DAYS} 天以上）`);
     const cleaned = keep.map((c) => {
-      const o = { name: c.name, url: c.url, from: c.from, hits: c.hits };
+      const o = {
+        name: c.name,
+        url: c.url,
+        from: c.from,
+        firstSeenAt: c.firstSeenAt,
+        lastOkAt: c.lastOkAt,
+        okDays: c.okDays || 0,
+        hits: c.hits || 0,
+      };
       if (c.firstFailedAt) o.firstFailedAt = c.firstFailedAt;
       return o;
     });
-    fs.writeFileSync(CANDIDATES, JSON.stringify(cleaned, null, 2) + '\n', 'utf8');
-    log(`\n待审核 ${candidates.length} → ${cleaned.length}（清理 ${gone.length} 个）`);
+    writeBack(sources, state, cleaned);
+    log(`\n观察池 ${pool.length} → ${cleaned.length}（清理 ${gone.length} 个）`);
     return;
   }
 
-  // ---------- 合并（--all 或指定序号）----------
-  const targets = mode === 'all' ? probed : picks.map((n) => probed[n - 1]).filter(Boolean);
+  // ---------- 人工合并指定序号 ----------
+  const targets = picks.map((n) => probed[n - 1]).filter(Boolean);
   if (!targets.length) {
     log('没有有效序号。用 --list 看序号。');
     process.exit(1);
@@ -159,7 +215,6 @@ async function main() {
   const existingKeys = new Set(sources.map((s) => normalize(s.url)));
   const liveHosts = new Set(sources.map((s) => hostOf(s.url)).filter(Boolean));
 
-  // 正式清单的片名指纹，用于同库判断
   const liveFp = (await mapLimit(sources, CONCURRENCY, async (s) => ({
     url: s.url, name: s.name, titles: (await probe(s.url, SAME_LIB_WORD)).titles,
   }))).filter((f) => f.titles.length > 0);
@@ -209,12 +264,24 @@ async function main() {
 
   const newSources = sources.concat(promoted);
   const promotedKeys = new Set(promoted.map((p) => normalize(p.url)));
-  const restCandidates = candidates.filter((c) => !promotedKeys.has(normalize(c.url)));
+  const restCandidates = pool.filter((c) => !promotedKeys.has(normalize(c.url)));
+  state.added = mergeByUrl(state.added,
+    promoted.map((p) => ({ name: p.name, url: p.url, from: 'manual', hits: 0, addedAt: day })));
 
-  fs.writeFileSync(SOURCES, JSON.stringify(newSources, null, 2) + '\n', 'utf8');
-  fs.writeFileSync(CANDIDATES, JSON.stringify(restCandidates, null, 2) + '\n', 'utf8');
-  log(`\n清单 ${sources.length} → ${newSources.length}，待审核 ${candidates.length} → ${restCandidates.length}`);
+  writeBack(newSources, state, restCandidates);
+  log(`\n清单 ${sources.length} → ${newSources.length}，观察池 ${pool.length} → ${restCandidates.length}`);
   log('已写回 sources.json。提交后线上清单即更新。');
+}
+
+function mergeByUrl(list, items) {
+  const out = (list || []).slice();
+  for (const it of items) {
+    const k = normalize(it.url);
+    const i = out.findIndex((x) => normalize(x.url) === k);
+    if (i >= 0) out[i] = it;
+    else out.push(it);
+  }
+  return out;
 }
 
 main().catch((e) => {
