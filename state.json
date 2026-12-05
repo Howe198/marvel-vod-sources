@@ -22,6 +22,27 @@
       "from": "applecms-sources",
       "hits": 1,
       "addedAt": "2026-12-04"
+    },
+    {
+      "name": "暴风资源",
+      "url": "https://bfzyapi.com/api.php/provide/vod/",
+      "from": "applecms-sources",
+      "hits": 20,
+      "addedAt": "2026-12-05"
+    },
+    {
+      "name": "优质资源",
+      "url": "https://api.yzzy-api.com/inc/apijson.php",
+      "from": "applecms-sources",
+      "hits": 1,
+      "addedAt": "2026-12-05"
+    },
+    {
+      "name": "如意资源",
+      "url": "https://cj.rycjapi.com/api.php/provide/vod/",
+      "from": "applecms-sources",
+      "hits": 6,
+      "addedAt": "2026-12-05"
     }
   ],
   "blocked": []
