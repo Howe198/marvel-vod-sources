@@ -4,9 +4,9 @@
     "url": "https://bfzyapi.com/api.php/provide/vod/",
     "from": "applecms-sources",
     "firstSeenAt": "2026-12-05",
-    "okDays": 0,
-    "hits": 0,
-    "firstFailedAt": "2026-12-05"
+    "lastOkAt": "2026-12-06",
+    "okDays": 1,
+    "hits": 20
   },
   {
     "name": "优质资源",
@@ -14,25 +14,24 @@
     "from": "applecms-sources",
     "firstSeenAt": "2026-12-05",
     "okDays": 0,
-    "hits": 0,
-    "firstFailedAt": "2026-12-05"
+    "hits": 1
   },
   {
     "name": "如意资源",
     "url": "https://cj.rycjapi.com/api.php/provide/vod/",
     "from": "applecms-sources",
     "firstSeenAt": "2026-12-05",
-    "okDays": 0,
-    "hits": 0,
-    "firstFailedAt": "2026-12-05"
+    "lastOkAt": "2026-12-06",
+    "okDays": 1,
+    "hits": 6
   },
   {
     "name": "光速资源",
     "url": "https://api.guangsuapi.com/api.php/provide/vod/",
     "from": "applecms-sources",
     "firstSeenAt": "2026-12-05",
-    "lastOkAt": "2026-12-05",
-    "okDays": 1,
+    "lastOkAt": "2026-12-06",
+    "okDays": 2,
     "hits": 7
   },
   {
@@ -40,8 +39,62 @@
     "url": "https://www.huyaapi.com/api.php/provide/vod/",
     "from": "applecms-sources",
     "firstSeenAt": "2026-12-05",
-    "lastOkAt": "2026-12-05",
+    "lastOkAt": "2026-12-06",
+    "okDays": 2,
+    "hits": 7
+  },
+  {
+    "name": "量子资源",
+    "url": "https://cj.lziapi.com/api.php/provide/vod/",
+    "from": "applecms-sources",
+    "firstSeenAt": "2026-12-06",
+    "lastOkAt": "2026-12-06",
+    "okDays": 1,
+    "hits": 20
+  },
+  {
+    "name": "素博资源",
+    "url": "https://subocaiji.com/api.php/provide/vod/",
+    "from": "applecms-sources",
+    "firstSeenAt": "2026-12-06",
+    "lastOkAt": "2026-12-06",
     "okDays": 1,
     "hits": 7
+  },
+  {
+    "name": "极速资源",
+    "url": "https://jszyapi.com/api.php/provide/vod/",
+    "from": "applecms-sources",
+    "firstSeenAt": "2026-12-06",
+    "lastOkAt": "2026-12-06",
+    "okDays": 1,
+    "hits": 7
+  },
+  {
+    "name": "非凡资源",
+    "url": "https://cj.ffzyapi.com/api.php/provide/vod/",
+    "from": "applecms-sources",
+    "firstSeenAt": "2026-12-06",
+    "lastOkAt": "2026-12-06",
+    "okDays": 0,
+    "hits": 1
+  },
+  {
+    "name": "电影天堂资源",
+    "url": "https://caiji.dyttzyapi.com/api.php/provide/vod/",
+    "from": "applecms-sources",
+    "firstSeenAt": "2026-12-06",
+    "lastOkAt": "2026-12-06",
+    "okDays": 0,
+    "hits": 1
+  },
+  {
+    "name": "非凡",
+    "url": "http://cj.ffzyapi.com/api.php/provide/vod",
+    "from": "gao-0825",
+    "firstSeenAt": "2026-12-06",
+    "lastOkAt": "2026-12-06",
+    "okDays": 0,
+    "hits": 1
   }
 ]
