@@ -82,5 +82,13 @@
   {
     "name": "百度云资源",
     "url": "https://api.apibdzy.com/api.php/provide/vod"
+  },
+  {
+    "name": "暴风资源",
+    "url": "https://bfzyapi.com/api.php/provide/vod/"
+  },
+  {
+    "name": "如意资源",
+    "url": "https://cj.rycjapi.com/api.php/provide/vod/"
   }
 ]

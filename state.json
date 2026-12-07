@@ -1,8 +1,8 @@
 {
   "fails": {
     "https://ys.cxkjg.cn/api/provide/vod": {
-      "days": 2,
-      "last": "2026-12-06"
+      "days": 0,
+      "last": "2026-12-07"
     }
   },
   "dropped": [],
@@ -19,7 +19,7 @@
       "url": "https://bfzyapi.com/api.php/provide/vod/",
       "from": "applecms-sources",
       "hits": 20,
-      "addedAt": "2026-12-05"
+      "addedAt": "2026-12-07"
     },
     {
       "name": "优质资源",
@@ -33,7 +33,7 @@
       "url": "https://cj.rycjapi.com/api.php/provide/vod/",
       "from": "applecms-sources",
       "hits": 6,
-      "addedAt": "2026-12-05"
+      "addedAt": "2026-12-07"
     }
   ],
   "blocked": []

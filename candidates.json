@@ -1,14 +1,5 @@
 [
   {
-    "name": "暴风资源",
-    "url": "https://bfzyapi.com/api.php/provide/vod/",
-    "from": "applecms-sources",
-    "firstSeenAt": "2026-12-05",
-    "lastOkAt": "2026-12-06",
-    "okDays": 1,
-    "hits": 20
-  },
-  {
     "name": "优质资源",
     "url": "https://api.yzzy-api.com/inc/apijson.php",
     "from": "applecms-sources",
@@ -17,21 +8,12 @@
     "hits": 1
   },
   {
-    "name": "如意资源",
-    "url": "https://cj.rycjapi.com/api.php/provide/vod/",
-    "from": "applecms-sources",
-    "firstSeenAt": "2026-12-05",
-    "lastOkAt": "2026-12-06",
-    "okDays": 1,
-    "hits": 6
-  },
-  {
     "name": "光速资源",
     "url": "https://api.guangsuapi.com/api.php/provide/vod/",
     "from": "applecms-sources",
     "firstSeenAt": "2026-12-05",
-    "lastOkAt": "2026-12-06",
-    "okDays": 2,
+    "lastOkAt": "2026-12-07",
+    "okDays": 3,
     "hits": 7
   },
   {
@@ -39,8 +21,8 @@
     "url": "https://www.huyaapi.com/api.php/provide/vod/",
     "from": "applecms-sources",
     "firstSeenAt": "2026-12-05",
-    "lastOkAt": "2026-12-06",
-    "okDays": 2,
+    "lastOkAt": "2026-12-07",
+    "okDays": 3,
     "hits": 7
   },
   {
@@ -48,8 +30,8 @@
     "url": "https://cj.lziapi.com/api.php/provide/vod/",
     "from": "applecms-sources",
     "firstSeenAt": "2026-12-06",
-    "lastOkAt": "2026-12-06",
-    "okDays": 1,
+    "lastOkAt": "2026-12-07",
+    "okDays": 2,
     "hits": 20
   },
   {
@@ -57,8 +39,8 @@
     "url": "https://subocaiji.com/api.php/provide/vod/",
     "from": "applecms-sources",
     "firstSeenAt": "2026-12-06",
-    "lastOkAt": "2026-12-06",
-    "okDays": 1,
+    "lastOkAt": "2026-12-07",
+    "okDays": 2,
     "hits": 7
   },
   {
@@ -66,8 +48,8 @@
     "url": "https://jszyapi.com/api.php/provide/vod/",
     "from": "applecms-sources",
     "firstSeenAt": "2026-12-06",
-    "lastOkAt": "2026-12-06",
-    "okDays": 1,
+    "lastOkAt": "2026-12-07",
+    "okDays": 2,
     "hits": 7
   },
   {
