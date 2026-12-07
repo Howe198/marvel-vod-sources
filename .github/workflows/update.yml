@@ -1,9 +1,10 @@
-name: 每日维护点播源清单
+name: 每周维护点播源清单
 
 on:
   schedule:
-    # 每天北京时间 04:17（UTC 20:17）。避开整点，减少 GitHub 定时任务的排队延迟。
-    - cron: '17 20 * * *'
+    # 每周一北京时间 04:47（UTC 周日 20:47）。避开整点，减少 GitHub 定时任务的排队延迟。
+    # 与每日测活（04:17）错开 30 分钟；两者共用同一个 concurrency group，不会同时跑。
+    - cron: '47 20 * * 0'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -31,7 +32,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: 跑清单维护
+      - name: 跑清单完整维护
         run: |
           if [ "${{ inputs.dry_run }}" = "true" ]; then
             node scripts/update.mjs --dry-run
@@ -49,5 +50,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add sources.json state.json candidates.json report.md
-          git commit -m "chore: 每日维护点播源清单 $(date -u +%F)"
+          git commit -m "chore: 每周维护点播源清单 $(date -u +%F)"
           git push

@@ -7,11 +7,14 @@
  * 用法：node scripts/selfcheck.mjs
  */
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   OBSERVE_DAYS, MIN_HITS, MAX_DROP_PER_RUN, MIN_TOTAL, POOL_MAX, HOLD_REPROBE_DAYS,
   addDays, observeEntry, eligibleForPromotion, isHeld, holdForSameLib, releaseGoneHold,
   filterFreshCandidates, uniqueName, enforcePoolCap, shouldDrop, isGeoBlocked,
-  checkCircuit, selfCheckSources,
+  checkCircuit, selfCheckSources, writeProbeOnly, droppedSince, mergeByUrl,
 } from './update.mjs';
 
 const DAY = '2026-12-07';
@@ -190,6 +193,64 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const e3 = { name: 'y', url: 'https://y.example/vod', okDays: OBSERVE_DAYS, hits: MIN_HITS };
   check('回归：观察期满且命中达标的候选可转正',
     eq(eligibleForPromotion([e3]), [e3]));
+}
+
+/* ---------- 7. 轻量模式（--probe-only） ---------- */
+
+{
+  // 7.1 周报要覆盖整周：只列上次完整维护之后移出的源
+  const dropped = [
+    { name: '老源', url: 'https://old.example/vod', droppedAt: '2026-11-20', reason: 'TIMEOUT', failDays: 3 },
+    { name: '周中源', url: 'https://mid.example/vod', droppedAt: '2026-12-03', reason: 'TIMEOUT', failDays: 3 },
+    { name: '本周源', url: 'https://new.example/vod', droppedAt: '2026-12-06', reason: 'HTTP 500', failDays: 3 },
+  ];
+  check('周报：首次切换（无上次记录）列出历史全部', droppedSince(dropped, '').length === 3);
+  check('周报：只列上次完整维护之后移出的源',
+    eq(droppedSince(dropped, '2026-12-01').map((d) => d.name), ['周中源', '本周源']));
+  check('周报：边界——与上次完整维护同一天移出的不算（严格大于）',
+    droppedSince(dropped, '2026-12-03').length === 1);
+  check('周报：没有移出记录时返回空数组', eq(droppedSince([], '2026-12-01'), []));
+
+  // 7.2 轻量写盘：只碰 sources.json（仅当有移出）与 state.json
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vod-selfcheck-'));
+  const paths = {
+    sources: path.join(dir, 'sources.json'),
+    state: path.join(dir, 'state.json'),
+    pool: path.join(dir, 'candidates.json'),
+    report: path.join(dir, 'report.md'),
+  };
+  const oldSources = [{ name: '甲', url: 'https://a.example/vod' }, { name: '乙', url: 'https://b.example/vod' }];
+  fs.writeFileSync(paths.sources, JSON.stringify(oldSources, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(paths.state, JSON.stringify({ fails: {}, dropped: [], added: [], blocked: [] }, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(paths.pool, '[{"name":"池","url":"https://p.example/vod"}]\n', 'utf8');
+  fs.writeFileSync(paths.report, '# 旧报告\n', 'utf8');
+  const poolBefore = fs.readFileSync(paths.pool, 'utf8');
+  const reportBefore = fs.readFileSync(paths.report, 'utf8');
+  const sourcesBefore = fs.readFileSync(paths.sources, 'utf8');
+
+  const newState = { fails: { 'https://b.example/vod': { days: 1, last: '2026-12-07' } }, dropped: [], added: [], blocked: [] };
+  const ok1 = writeProbeOnly(paths, { kept: oldSources, state: newState, writeSources: false });
+  check('轻量写盘：返回成功', ok1 === true);
+  check('轻量写盘：无移出时 sources.json 一个字节都不动',
+    fs.readFileSync(paths.sources, 'utf8') === sourcesBefore);
+  check('轻量写盘：state.json 的失败计数写入',
+    eq(JSON.parse(fs.readFileSync(paths.state, 'utf8')).fails, newState.fails));
+  check('轻量写盘：不碰 candidates.json', fs.readFileSync(paths.pool, 'utf8') === poolBefore);
+  check('轻量写盘：不碰 report.md', fs.readFileSync(paths.report, 'utf8') === reportBefore);
+
+  const kept = [{ name: '甲', url: 'https://a.example/vod' }];
+  const ok2 = writeProbeOnly(paths, { kept, state: newState, writeSources: true });
+  check('轻量写盘：有移出时写入 sources.json', ok2 === true
+    && eq(JSON.parse(fs.readFileSync(paths.sources, 'utf8')), kept));
+  check('轻量写盘：写入后仍不碰 candidates.json 与 report.md',
+    fs.readFileSync(paths.pool, 'utf8') === poolBefore
+    && fs.readFileSync(paths.report, 'utf8') === reportBefore);
+
+  // 7.3 移出流水账按 URL 合并（连续两天轻量跑不重复堆积）
+  const d1 = [{ name: '乙', url: 'https://b.example/vod', droppedAt: '2026-12-07', reason: 'TIMEOUT', failDays: 3 }];
+  const d2 = [{ name: '乙', url: 'https://b.example/vod/', droppedAt: '2026-12-08', reason: 'HTTP 500', failDays: 4 }];
+  const merged = mergeByUrl(mergeByUrl([], d1), d2);
+  check('流水账：同 URL（末尾斜杠归一）只留最新一条', merged.length === 1 && merged[0].droppedAt === '2026-12-08');
 }
 
 console.log(`\n${bad === 0 ? '✓ 全绿' : '✗ 有失败'}：${passed} 项通过，${bad} 项失败`);

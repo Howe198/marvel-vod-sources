@@ -1,6 +1,15 @@
 /* 点播源清单维护：测活 → 剔除失效 → 观察候选 → 自动转正 → 写回 sources.json
  *
- * 每天由 GitHub Actions 定时跑（见 .github/workflows/update.yml）。
+ * 两种运行模式（2026-12-07 拆分）：
+ *  · 完整维护（默认）：每周一北京时间 04:47，.github/workflows/update.yml
+ *    测活 + 剔除 + 取上游候选 + 观察池复测 + 自动转正 + 清理 + 写 report.md
+ *  · 轻量测活（--probe-only）：每天北京时间 04:17，.github/workflows/probe.yml
+ *    只做测活 + 失败累计 + 连续 3 天移出；不读不写 candidates.json、不请求上游、
+ *    不写 report.md、不动观察池。无移出且失败计数无变化时一个文件都不写。
+ *
+ * 为什么要拆：失败天数是「每跑一次 +1」，若只把 cron 改成每周，
+ * 「连续 3 天失败移出」会退化成 3 周，而 App 只同步不探测，死源会长期留在列表里。
+ * 所以失效剔除必须保持每天粒度，新增源降到每周。
  *
  * 【三条硬规则】
  *  1. 探测口径与 App 的 VodClient.check() 完全一致（见 lib/probe.mjs）。
@@ -26,9 +35,10 @@
  *    不拉黑、不记冷却。
  *
  * 用法：
- *   node scripts/update.mjs            正常跑（定时任务用）
- *   node scripts/update.mjs --dry-run  只报告，不写文件
- *   node scripts/selfcheck.mjs         纯假数据自测（不联网）
+ *   node scripts/update.mjs                完整维护（每周定时任务用）
+ *   node scripts/update.mjs --probe-only   轻量测活（每天定时任务用）
+ *   node scripts/update.mjs --dry-run      只报告，不写文件（可与 --probe-only 叠加）
+ *   node scripts/selfcheck.mjs             纯假数据自测（不联网）
  */
 
 import fs from 'node:fs';
@@ -39,6 +49,7 @@ import { collectCandidates } from '../lib/upstreams.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DRY = process.argv.includes('--dry-run');
+const PROBE_ONLY = process.argv.includes('--probe-only');
 
 const SOURCES = path.join(ROOT, 'sources.json');
 const STATE = path.join(ROOT, 'state.json');
@@ -297,27 +308,61 @@ export function writeAndVerify(paths, kept, state, pool, reportText) {
   return true;
 }
 
+/**
+ * 轻量模式写盘：只写 sources.json（仅当有移出）与 state.json，读回校验失败即回滚。
+ * 绝不触碰 candidates.json 与 report.md。
+ */
+export function writeProbeOnly(paths, { kept, state, writeSources }) {
+  const snap = {
+    sources: fs.existsSync(paths.sources) ? fs.readFileSync(paths.sources, 'utf8') : null,
+    state: fs.existsSync(paths.state) ? fs.readFileSync(paths.state, 'utf8') : null,
+  };
+  const restore = () => {
+    for (const [key, file] of [['sources', paths.sources], ['state', paths.state]]) {
+      if (snap[key] == null) {
+        try { fs.unlinkSync(file); } catch { /* 忽略 */ }
+      } else {
+        fs.writeFileSync(file, snap[key], 'utf8');
+      }
+    }
+  };
+
+  if (writeSources) fs.writeFileSync(paths.sources, JSON.stringify(kept, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(paths.state, JSON.stringify(state, null, 2) + '\n', 'utf8');
+
+  if (writeSources) {
+    const back = readJson(paths.sources, null);
+    if (!back || JSON.stringify(back) !== JSON.stringify(kept)) {
+      restore();
+      throw new Error('写盘后读回校验失败：sources.json 与内存不一致，已回滚到写前快照');
+    }
+  }
+  const backState = readJson(paths.state, null);
+  if (!backState || JSON.stringify(backState) !== JSON.stringify(state)) {
+    restore();
+    throw new Error('写盘后读回校验失败：state.json 与内存不一致，已回滚到写前快照');
+  }
+  return true;
+}
+
+/**
+ * 周报里要列出的移出记录：上次完整维护之后被移出的源。
+ * 周中由轻量模式移出的源不会在周报里消失。
+ * prevFullRunAt 为空（首次切换）时列出历史全部。
+ */
+export function droppedSince(dropped, prevFullRunAt) {
+  const list = (dropped || []).filter((d) => d && d.droppedAt);
+  if (!prevFullRunAt) return list;
+  return list.filter((d) => String(d.droppedAt) > String(prevFullRunAt));
+}
+
 /* ---------- 主流程 ---------- */
 
-async function main() {
-  const sources = readJson(SOURCES, null);
-  if (!Array.isArray(sources) || sources.length === 0) {
-    log('✗ sources.json 读不到或为空，中止（不产出空清单）');
-    process.exit(1);
-  }
-  const state = readJson(STATE, { fails: {}, dropped: [], added: [], blocked: [] });
-  state.fails = state.fails || {};
-  state.dropped = state.dropped || [];
-  state.added = state.added || [];
-  state.blocked = state.blocked || [];
-  const oldPool = readJson(CANDIDATES, []);
-  const day = today();
-
-  log(`== 清单维护 ${day}${DRY ? '（dry-run）' : ''} ==`);
-  log(`现有源 ${sources.length} 个\n`);
-
-  // ---------- 1. 测活 ----------
-  log('--- 1. 测活（App 同口径）---');
+/**
+ * 测活 + 失败累计 + 移出判定（两种模式共用，不写任何文件）。
+ * 保留原清单顺序：失败的源也留在原位，不因为「保留观察」被挪到末尾。
+ */
+async function assessSources(sources, state, day) {
   const probed = await mapLimit(sources, CONCURRENCY, async (s) => {
     const r = await probe(s.url, PROBE_WORD);
     return { ...s, ...r };
@@ -345,14 +390,46 @@ async function main() {
     }
   }
 
+  const dropped = dead.filter((d) => shouldDrop(d.failDays));
+  const keptDead = dead.filter((d) => d.failDays < FAIL_DAYS_TO_DROP);
+
+  const keptKeys0 = new Set(alive.map((s) => normalize(s.url))
+    .concat(keptDead.map((s) => normalize(s.url)))
+    .concat(geoBlocked.map((s) => normalize(s.url))));
+  const keptBase = sources.filter((s) => keptKeys0.has(normalize(s.url))).map(onlyNameUrl);
+
+  return { probed, alive, dead, geoBlocked, dropped, keptDead, keptBase };
+}
+
+async function main() {
+  const sources = readJson(SOURCES, null);
+  if (!Array.isArray(sources) || sources.length === 0) {
+    log('✗ sources.json 读不到或为空，中止（不产出空清单）');
+    process.exit(1);
+  }
+  const state = readJson(STATE, { fails: {}, dropped: [], added: [], blocked: [] });
+  state.fails = state.fails || {};
+  state.dropped = state.dropped || [];
+  state.added = state.added || [];
+  state.blocked = state.blocked || [];
+  const stateBefore = JSON.stringify(state);
+  const prevFullRunAt = state.lastFullRunAt || ''; // 轻量模式不写这个字段
+  const oldPool = PROBE_ONLY ? [] : readJson(CANDIDATES, []);
+  const day = today();
+
+  log(`== ${PROBE_ONLY ? '每日测活（轻量）' : '每周完整维护'} ${day}${DRY ? '（dry-run）' : ''} ==`);
+  log(`现有源 ${sources.length} 个\n`);
+
+  // ---------- 1. 测活（两种模式共用） ----------
+  log('--- 1. 测活（App 同口径）---');
+  const { probed, alive, dead, geoBlocked, dropped, keptDead, keptBase } =
+    await assessSources(sources, state, day);
+
   for (const p of probed) {
     const tag = p.status === 'ok' ? '可用  ' : p.status === 'invalid' ? '格式不对' : '连不上';
     const extra = p.status === 'ok' ? (p.hits > 0 ? `搜到 ${p.hits} 条` : '搜不到内容') : p.reason;
     log(`  ${tag}  ${String(p.ms).padStart(5)}ms  ${p.name}  ${extra}`);
   }
-
-  const dropped = dead.filter((d) => shouldDrop(d.failDays));
-  const keptDead = dead.filter((d) => d.failDays < FAIL_DAYS_TO_DROP);
 
   log(`\n可用 ${alive.length} / 本次失败 ${dead.length}`);
   log(`  其中达到 ${FAIL_DAYS_TO_DROP} 天、移出清单：${dropped.length} 个`);
@@ -362,21 +439,22 @@ async function main() {
     for (const g of geoBlocked) log(`    ${g.name}  ${g.reason}`);
   }
 
+  if (keptBase.length === 0) {
+    log('\n✗ 探测后无源存活，中止写入（保留原清单）');
+    process.exit(1);
+  }
+
+  // ---------- 轻量模式到此为止：只测活与剔除，不碰观察池 / 上游 / 报告 ----------
+  if (PROBE_ONLY) {
+    finishProbeOnly({ sources, state, day, alive, dropped, keptBase, stateBefore });
+    return;
+  }
+
   // ---------- 2. 取上游候选 + 护栏 ----------
   log('\n--- 2. 补充候选（带护栏）---');
   const { candidates, report: upReport } = await collectCandidates();
   for (const r of upReport) {
     log(`  上游 ${r.upstream}: ${r.ok ? `原始 ${r.raw} → 接受 ${r.accepted}` : `失败（${r.error}）`}`);
-  }
-
-  // 保留原清单顺序（失败的源也留在原位，不因为「保留观察」被挪到末尾）。
-  const keptKeys0 = new Set(alive.map((s) => normalize(s.url))
-    .concat(keptDead.map((s) => normalize(s.url)))
-    .concat(geoBlocked.map((s) => normalize(s.url))));
-  const keptBase = sources.filter((s) => keptKeys0.has(normalize(s.url))).map(onlyNameUrl);
-  if (keptBase.length === 0) {
-    log('\n✗ 探测后无源存活，中止写入（保留原清单）');
-    process.exit(1);
   }
 
   // 自动模式也一样要过护栏：同 URL、同域名（清单/观察池/刚移出）、同库、拉黑都不进池。
@@ -618,9 +696,14 @@ async function main() {
   const keptKeys = new Set(kept.map((s) => normalize(s.url)));
   for (const k of Object.keys(state.fails)) if (!keptKeys.has(k)) delete state.fails[k];
 
+  // 周报要覆盖整周：周中由轻量模式移出的源也列出来。算完再更新 lastFullRunAt。
+  const sinceDropped = droppedSince(state.dropped, prevFullRunAt);
+  state.lastFullRunAt = day;
+
   const reportText = buildReport({
     day, sources, kept, alive, dead, dropped, keptDead, geoBlocked,
     promotions, skippedPromotions, pool: keptPool, upReport, pruned, evicted,
+    sinceDropped, prevFullRunAt,
   });
 
   if (DRY) {
@@ -641,25 +724,95 @@ async function main() {
   log('\n✓ 已写入 sources.json / state.json / candidates.json / report.md');
 }
 
+/**
+ * 轻量模式的收尾：熔断 + 字段自检 + 写 sources.json（仅当有移出）与 state.json。
+ * 不读不写 candidates.json、不写 report.md；无变化时一个文件都不写。
+ */
+function finishProbeOnly({ sources, state, day, alive, dropped, keptBase, stateBefore }) {
+  log('\n--- 轻量模式结果 ---');
+  log(`  清单：${sources.length} → ${keptBase.length}（移出 ${dropped.length}）`);
+  log('  观察池 / 上游候选 / report.md：本模式不触碰');
+
+  // 熔断与字段自检在轻量模式下同样必须生效，否则一次网络故障就能把清单清空。
+  const circuit = checkCircuit({
+    aliveCount: alive.length,
+    droppedCount: dropped.length,
+    keptCount: keptBase.length,
+  });
+  if (circuit) {
+    log(`\n✗ 熔断：${circuit}；中止写入，保留原清单`);
+    process.exit(1);
+  }
+
+  const shapeError = selfCheckSources(keptBase);
+  if (shapeError) {
+    log(`\n✗ ${shapeError}，中止写入`);
+    process.exit(1);
+  }
+
+  if (dropped.length) {
+    state.dropped = mergeByUrl(state.dropped,
+      dropped.map((d) => ({ name: d.name, url: d.url, droppedAt: day, reason: d.reason, failDays: d.failDays })));
+  }
+
+  // 只保留仍在清单里的 fail 记录（与完整模式一致）。
+  const keptKeys = new Set(keptBase.map((s) => normalize(s.url)));
+  for (const k of Object.keys(state.fails)) if (!keptKeys.has(k)) delete state.fails[k];
+
+  const sourcesChanged = dropped.length > 0;
+  const stateChanged = JSON.stringify(state) !== stateBefore;
+
+  if (DRY) {
+    log(`\n（dry-run）${sourcesChanged || stateChanged
+      ? '本轮有变化，正式跑会写入 sources.json / state.json'
+      : '本轮无变化，正式跑不会写任何文件'}`);
+    return;
+  }
+
+  if (!sourcesChanged && !stateChanged) {
+    log('\n✓ 无变化，未写任何文件');
+    return;
+  }
+
+  try {
+    writeProbeOnly({ sources: SOURCES, state: STATE },
+      { kept: keptBase, state, writeSources: sourcesChanged });
+  } catch (e) {
+    log(`\n✗ ${e.message}`);
+    process.exit(1);
+  }
+
+  log(`\n✓ 已写入 ${sourcesChanged ? 'sources.json / ' : ''}state.json（未触碰 candidates.json 与 report.md）`);
+}
+
 function buildReport({ day, sources, kept, alive, dead, dropped, keptDead, geoBlocked,
-  promotions, skippedPromotions, pool, upReport, pruned, evicted }) {
+  promotions, skippedPromotions, pool, upReport, pruned, evicted,
+  sinceDropped = [], prevFullRunAt = '' }) {
   const heldSameLib = pool.filter((e) => e.hold && e.hold.kind === 'sameLib');
   const heldLowHits = pool.filter((e) => e.hold && e.hold.kind === 'lowHits');
   const observing = pool.filter((e) => !e.hold);
 
   const lines = [
-    `# 点播源清单维护报告 · ${day}`,
+    `# 点播源清单维护报告 · ${day}（每周完整维护）`,
     '',
-    `- 清单：${sources.length} → **${kept.length}**（移出 ${dropped.length}，自动转正 ${promotions.length}）`,
+    `- 清单：${sources.length} → **${kept.length}**（本次移出 ${dropped.length}，自动转正 ${promotions.length}）`,
     `- 可用 ${alive.length} / 本次失败 ${dead.length}`,
+    `- 上次完整维护：${prevFullRunAt || '（无记录，本轮为首次）'}`,
     `- 观察池：**${pool.length}** 个（正常观察 ${observing.length}，挂起 ${heldSameLib.length + heldLowHits.length}）`
       + (pruned ? `（清理 ${pruned} 个）` : '') + (evicted.length ? `（上限淘汰 ${evicted.length} 个）` : ''),
     '',
   ];
 
-  if (dropped.length) {
-    lines.push('## 本次移出', '', '| 源 | 连续失败 | 原因 |', '|---|---|---|');
-    for (const d of dropped) lines.push(`| ${d.name} | ${d.failDays} 天 | ${d.reason} |`);
+  if (sinceDropped.length) {
+    lines.push(
+      `## 自上次完整维护以来移出${prevFullRunAt ? `（${prevFullRunAt} 之后）` : '（首次切换，列出历史全部）'}`,
+      '',
+      '周中由每日轻量测活移出的源也记在这里，不会漏掉。',
+      '',
+      '| 源 | 移出日期 | 连续失败 | 原因 |',
+      '|---|---|---|---|'
+    );
+    for (const d of sinceDropped) lines.push(`| ${d.name} | ${d.droppedAt} | ${d.failDays} 天 | ${d.reason} |`);
     lines.push('');
   }
   if (keptDead.length) {
