@@ -13,9 +13,22 @@
  *  · 探测必须搜到 ≥ MIN_HITS 条（只搜到 1 条的多半是残库，不自动进清单）
  *  · 自动模式比人工模式更保守：单次转正、总量、移出都有上限（见下方常量）
  *
+ * 【观察池的「挂起」（2026-12 补丁）】
+ *  · 入池去重除 URL 外还按 host：清单/观察池里已有同域名的不再进池，
+ *    本轮候选内部同域名也只留第一条（在探测前就过滤，省请求）。
+ *  · 转正时若名字与清单现有源重名（不同域名），加数字后缀：「量子资源」→「量子资源2」。
+ *    不同域名可能真是不同站，重名不跳过，同库判定才是真正的把关。
+ *  · lowHits：能连上但搜不到 ≥ MIN_HITS 条 → 挂起 HOLD_REPROBE_DAYS 天，期间不探测
+ *  · sameLib：转正判定时发现与清单现有源同库 → 挂起并记下参照源 URL；
+ *    参照源此后被移出清单 → 清除挂起，下一轮恢复判定（不永久拉黑：被参照的源
+ *    将来可能被移出，这些候选届时仍有价值）
+ *  · 池子上限 POOL_MAX，超出按 (okDays 升序, hits 升序, firstSeenAt 升序) 淘汰最弱的，
+ *    不拉黑、不记冷却。
+ *
  * 用法：
  *   node scripts/update.mjs            正常跑（定时任务用）
  *   node scripts/update.mjs --dry-run  只报告，不写文件
+ *   node scripts/selfcheck.mjs         纯假数据自测（不联网）
  */
 
 import fs from 'node:fs';
@@ -47,12 +60,20 @@ export const MAX_DROP_PER_RUN = 5;
 // 清单条数不得跌破这个数（熔断）
 export const MIN_TOTAL = 15;
 
+// 观察池条数上限（兜底，防止 unforeseen 增长；超出按最弱淘汰）
+export const POOL_MAX = 20;
+// 被「挂起」的条目每多少天复测一次
+export const HOLD_REPROBE_DAYS = 7;
+
 const CONCURRENCY = 3;          // 与 App 导入时的限并发一致
 const PROBE_WORD = '测试';      // 与 App 检测用的词一致
 const SAME_LIB_WORD = '三体';   // 同库比对用的词（片名辨识度高）
 const SAME_LIB_JACCARD = 0.6;
 const FAIL_DAYS_TO_DROP = 3;    // 连续失败多少天才移出清单
 const PRUNE_DAYS = 14;          // 观察池里连续失效多少天就清理
+
+// HTTP 401/403/429 = 源站主动拒绝这个 IP，不是源坏了（GitHub runner 在境外）。
+const GEO_BLOCKED_RE = /^HTTP (401|403|429)\b/;
 
 const log = (...a) => console.log(...a);
 const today = () => new Date().toISOString().slice(0, 10);
@@ -83,37 +104,141 @@ export function mergeByUrl(list, items) {
   return out;
 }
 
+/** 日期加 N 天，返回 YYYY-MM-DD。 */
+export function addDays(day, n) {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
 /* ---------- 观察池：纯函数（便于自测用假数据钉边界） ---------- */
 
 /**
- * 用本轮探测结果更新一条观察池记录。
- * · ok 且 hits ≥ MIN_HITS：okDays + 1（同一天不重复加）、更新 lastOkAt
- * · 失败：okDays 归零、记录 firstFailedAt
- * · ok 但 hits 不足：保持 okDays 不增（也不是失败）
+ * 用本轮探测结果更新一条观察池记录（含挂起状态）。
+ * · ok 且 hits ≥ MIN_HITS：okDays + 1（同一天不重复加）、更新 lastOkAt、清除挂起
+ * · ok 但 hits 不足：okDays 不增，记/续 lowHits 挂起（距上次复测日再推 7 天）
+ * · 失败：okDays 归零、记录 firstFailedAt，挂起状态保持原样
  */
 export function observeEntry(entry, res, day) {
   const next = { ...entry };
   next.hits = res.hits || 0;
-  if (res.status === 'ok' && next.hits >= MIN_HITS) {
-    if (next.lastOkAt !== day) next.okDays = (next.okDays || 0) + 1;
-    next.lastOkAt = day;
+  const hold = entry.hold;
+  const hitOk = res.status === 'ok' && next.hits >= MIN_HITS;
+
+  if (res.status === 'ok') {
     delete next.firstFailedAt;
-  } else if (res.status !== 'ok') {
+    if (hitOk) {
+      if (next.lastOkAt !== day) next.okDays = (next.okDays || 0) + 1;
+      next.lastOkAt = day;
+      delete next.hold;
+    } else {
+      next.okDays = next.okDays || 0;
+      next.hold = {
+        kind: 'lowHits',
+        since: hold && hold.kind === 'lowHits' ? hold.since : day,
+        nextProbeAt: addDays(day, HOLD_REPROBE_DAYS),
+      };
+    }
+  } else {
     next.okDays = 0;
     next.firstFailedAt = next.firstFailedAt || day;
-  } else {
-    next.okDays = next.okDays || 0;
-    delete next.firstFailedAt;
+    if (hold) next.hold = { ...hold };
   }
   return next;
 }
 
-/** 观察期满且命中数达标的候选，按观察天数、命中数排序。 */
+/** 观察期满且命中数达标的候选（挂起中的不参与转正），按观察天数、命中数排序。 */
 export function eligibleForPromotion(pool) {
   return pool
+    .filter((e) => !e.hold)
     .filter((e) => (e.okDays || 0) >= OBSERVE_DAYS && (e.hits || 0) >= MIN_HITS)
     .sort((a, b) => (b.okDays - a.okDays) || (b.hits - a.hits)
       || String(a.firstSeenAt || '').localeCompare(String(b.firstSeenAt || '')));
+}
+
+/** 条目本轮是否挂起（持有 hold 且未到复测日）。 */
+export function isHeld(entry, day) {
+  return !!(entry && entry.hold && entry.hold.nextProbeAt && entry.hold.nextProbeAt > day);
+}
+
+/** 给同库候选记挂起，并记下被判定同库的参照源 URL。 */
+export function holdForSameLib(entry, sameAs, day) {
+  return {
+    ...entry,
+    hold: {
+      kind: 'sameLib',
+      since: entry.hold && entry.hold.kind === 'sameLib' ? entry.hold.since : day,
+      nextProbeAt: addDays(day, HOLD_REPROBE_DAYS),
+      sameAs,
+    },
+  };
+}
+
+/** 同库挂起的参照源已不在清单 → 清除挂起（不拉黑，下一轮恢复正常探测与判定）。 */
+export function releaseGoneHold(entry, liveUrls) {
+  if (!entry.hold || entry.hold.kind !== 'sameLib' || !entry.hold.sameAs) return entry;
+  if (liveUrls.has(normalize(entry.hold.sameAs))) return entry;
+  const next = { ...entry };
+  delete next.hold;
+  return next;
+}
+
+/**
+ * 候选进池前的去重（纯函数）。
+ * 依次剔除：URL 已在清单/观察池/刚移出、被人工拉黑（URL 或域名）、
+ * 域名已在清单或观察池、本轮候选内部域名重复（只留第一条）。
+ * @returns {{fresh:Array, stats:{dupUrl:number, blocked:number, sameHostInList:number,
+ *   sameHostInPool:number, dupHostInRound:number}}}
+ */
+export function filterFreshCandidates(candidates, {
+  urls = new Set(), hosts = new Set(), poolUrls = new Set(), poolHosts = new Set(),
+  blockedUrls = new Set(), blockedHosts = new Set(),
+} = {}) {
+  const fresh = [];
+  const seenHosts = new Set();
+  const stats = { dupUrl: 0, blocked: 0, sameHostInList: 0, sameHostInPool: 0, dupHostInRound: 0 };
+
+  for (const c of candidates) {
+    const k = normalize(c.url);
+    const h = hostOf(c.url);
+    if (urls.has(k) || poolUrls.has(k)) { stats.dupUrl++; continue; }
+    if (blockedUrls.has(k) || (h && blockedHosts.has(h))) { stats.blocked++; continue; }
+    if (h && hosts.has(h)) { stats.sameHostInList++; continue; }
+    if (h && poolHosts.has(h)) { stats.sameHostInPool++; continue; }
+    if (h && seenHosts.has(h)) { stats.dupHostInRound++; continue; }
+    if (h) seenHosts.add(h);
+    fresh.push(c);
+  }
+  return { fresh, stats };
+}
+
+/** 转正改名：与清单现有名字完全相同时加数字后缀，已占用就继续往后找。 */
+export function uniqueName(name, takenNames) {
+  if (!takenNames.has(name)) return name;
+  let i = 2;
+  while (takenNames.has(`${name}${i}`)) i += 1;
+  return `${name}${i}`;
+}
+
+/** 观察池超出上限时淘汰最弱的（okDays/hits/首次发现升序），不拉黑、不记冷却。 */
+export function enforcePoolCap(pool, max = POOL_MAX) {
+  if (pool.length <= max) return { kept: pool, evicted: [] };
+  const ranked = pool.slice().sort((a, b) => ((a.okDays || 0) - (b.okDays || 0))
+    || ((a.hits || 0) - (b.hits || 0))
+    || String(a.firstSeenAt || '').localeCompare(String(b.firstSeenAt || '')));
+  const evicted = ranked.slice(0, pool.length - max);
+  const evictedSet = new Set(evicted);
+  return { kept: pool.filter((e) => !evictedSet.has(e)), evicted };
+}
+
+/** 是否达到移出阈值的连续失败天数。 */
+export function shouldDrop(failDays) {
+  return failDays >= FAIL_DAYS_TO_DROP;
+}
+
+/** 是否是「源站拒绝 runner IP」的响应（401/403/429，不计失败）。 */
+export function isGeoBlocked(res) {
+  return res.status === 'unreachable' && GEO_BLOCKED_RE.test(res.reason || '');
 }
 
 /** 熔断检查：返回空字符串表示可以继续。 */
@@ -205,11 +330,7 @@ async function main() {
     const key = normalize(p.url);
     const prev = state.fails[key] || { days: 0, last: '' };
 
-    // HTTP 401/403/429 = 源站主动拒绝这个 IP，不是源坏了。
-    // GitHub runner 在美国，部分采集站对境外 IP 返回 403，而家宽/手机网络正常。
-    // 实测：百度云资源在本机 hits=6，在 runner 上 HTTP 403。
-    // 这类源若按「失败」累计 3 天会被误删，而它在手机上一直是好的。
-    if (p.status === 'unreachable' && /^HTTP (401|403|429)\b/.test(p.reason)) {
+    if (isGeoBlocked(p)) {
       geoBlocked.push(p);
       continue; // 不动 fail 计数，保持原状
     }
@@ -230,7 +351,7 @@ async function main() {
     log(`  ${tag}  ${String(p.ms).padStart(5)}ms  ${p.name}  ${extra}`);
   }
 
-  const dropped = dead.filter((d) => d.failDays >= FAIL_DAYS_TO_DROP);
+  const dropped = dead.filter((d) => shouldDrop(d.failDays));
   const keptDead = dead.filter((d) => d.failDays < FAIL_DAYS_TO_DROP);
 
   log(`\n可用 ${alive.length} / 本次失败 ${dead.length}`);
@@ -258,7 +379,7 @@ async function main() {
     process.exit(1);
   }
 
-  // 自动模式也一样要过护栏：同 URL、同域名、同库、拉黑、刚被移出的都不进池。
+  // 自动模式也一样要过护栏：同 URL、同域名（清单/观察池/刚移出）、同库、拉黑都不进池。
   const liveHosts = new Set(keptBase.map((s) => hostOf(s.url)).filter(Boolean));
   const droppedHosts = new Set(dropped.map((d) => hostOf(d.url)).filter(Boolean));
   const existingKeys = new Set(keptBase.map((s) => normalize(s.url)));
@@ -268,21 +389,23 @@ async function main() {
 
   const poolExisting = oldPool.map((e) => ({ firstSeenAt: day, ...e }));
   const poolNew = [];
-  const poolKeys = new Set(poolExisting.map((e) => normalize(e.url)));
-  const fresh = [];
-  let sameHostSkipped = 0;
-  let blockedSkipped = 0;
-  for (const c of candidates) {
-    const k = normalize(c.url);
-    const h = hostOf(c.url);
-    if (existingKeys.has(k) || droppedKeys.has(k) || poolKeys.has(k)) continue;
-    if (blockedKeys.has(k) || (h && blockedHosts.has(h))) { blockedSkipped++; continue; }
-    if (h && (liveHosts.has(h) || droppedHosts.has(h))) { sameHostSkipped++; continue; }
-    fresh.push(c);
-  }
+  const poolUrlKeys = new Set(poolExisting.map((e) => normalize(e.url)));
+  const poolHostKeys = new Set(poolExisting.map((e) => hostOf(e.url)).filter(Boolean));
+
+  const urlKeys = new Set([...existingKeys, ...droppedKeys]);
+  const { fresh, stats } = filterFreshCandidates(candidates, {
+    urls: urlKeys,
+    hosts: new Set([...liveHosts, ...droppedHosts]),
+    poolUrls: poolUrlKeys,
+    poolHosts: poolHostKeys,
+    blockedUrls: blockedKeys,
+    blockedHosts,
+  });
   log(`  去重后候选 ${candidates.length} 个，其中清单/观察池里没有的 ${fresh.length} 个`
-    + (sameHostSkipped ? `（另有 ${sameHostSkipped} 个因同域名不同路径被跳过）` : '')
-    + (blockedSkipped ? `（另有 ${blockedSkipped} 个已被人工拉黑）` : ''));
+    + (stats.sameHostInList ? `（另有 ${stats.sameHostInList} 个同域名已在清单/刚移出）` : '')
+    + (stats.sameHostInPool ? `（另有 ${stats.sameHostInPool} 个同域名已在观察池）` : '')
+    + (stats.dupHostInRound ? `（另有 ${stats.dupHostInRound} 个本轮同域名重复，只留第一条）` : '')
+    + (stats.blocked ? `（另有 ${stats.blocked} 个已被人工拉黑）` : ''));
 
   // 新候选必须先通过 App 同口径探测且 hits > 0，才进观察池。
   const freshTested = await mapLimit(fresh, CONCURRENCY, async (c) => ({
@@ -290,7 +413,7 @@ async function main() {
     ...(await probe(c.url, PROBE_WORD)),
   }));
   const freshOk = freshTested.filter((c) => c.status === 'ok' && c.hits > 0);
-  const freshBlocked = freshTested.filter((c) => c.status === 'unreachable' && /^HTTP (401|403|429)\b/.test(c.reason));
+  const freshBlocked = freshTested.filter((c) => isGeoBlocked(c));
   log(`  通过探测且搜得到内容：${freshOk.length} 个`);
   if (freshBlocked.length) {
     log(`  另有 ${freshBlocked.length} 个候选被源站拒绝（403/429），无法在 runner 上判定，跳过：`
@@ -298,27 +421,54 @@ async function main() {
   }
 
   for (const c of freshOk) {
-    poolNew.push({
-      name: c.name || new URL(c.url).hostname,
+    const nm = c.name || new URL(c.url).hostname;
+    const entry = {
+      name: nm,
       url: c.url,
       from: c.from,
       firstSeenAt: day,
       lastOkAt: day,
       okDays: c.hits >= MIN_HITS ? 1 : 0,
       hits: c.hits,
-    });
-    poolKeys.add(normalize(c.url));
+    };
+    // 第一天就命中不足的，同样挂起，别每天打源站。
+    if (c.hits < MIN_HITS) {
+      entry.hold = { kind: 'lowHits', since: day, nextProbeAt: addDays(day, HOLD_REPROBE_DAYS) };
+    }
+    poolNew.push(entry);
+    poolUrlKeys.add(normalize(c.url));
+    const h = hostOf(c.url);
+    if (h) poolHostKeys.add(h);
   }
 
   // ---------- 3. 观察池本轮复测 ----------
-  // 只复测「上一轮就在池里」的候选；今天新进的候选刚探测过，不重复打源站。
+  // 只复测「上一轮就在池里」且没被挂起的候选；挂了同一库但参照源已不在清单的，
+  // 本轮先解除挂起（下一轮恢复正常探测），也不打源站。
   log('\n--- 3. 观察池复测 ---');
-  const poolProbed = await mapLimit(poolExisting, CONCURRENCY, async (e) => ({
+  const liveKeys = new Set(keptBase.map((s) => normalize(s.url)));
+  const toProbe = [];
+  const carried = [];
+  for (const raw of poolExisting) {
+    const e = releaseGoneHold(raw, liveKeys);
+    if (e !== raw) {
+      carried.push(e);
+      log(`  解除挂起 ${e.name}：参照源已不在清单，下一轮恢复判定`);
+      continue;
+    }
+    if (isHeld(e, day)) { carried.push(e); continue; }
+    toProbe.push(e);
+  }
+  const heldSkipped = carried.filter((e) => e.hold);
+  if (heldSkipped.length) {
+    log(`  挂起跳过 ${heldSkipped.length} 个（未到复测日，本轮不探测）：`
+      + heldSkipped.map((e) => e.name).join('、'));
+  }
+
+  const poolProbed = await mapLimit(toProbe, CONCURRENCY, async (e) => ({
     entry: e,
     res: await probe(e.url, PROBE_WORD),
   }));
-  let poolOut = poolProbed.map(({ entry, res }) => observeEntry(entry, res, day))
-    .concat(poolNew.map((e) => observeEntry(e, { status: 'ok', hits: e.hits }, day)));
+  let poolOut = poolProbed.map(({ entry, res }) => observeEntry(entry, res, day)).concat(poolNew, carried);
   for (const p of poolProbed) {
     const e = p.entry;
     const r = p.res;
@@ -328,7 +478,7 @@ async function main() {
   }
 
   // 已在清单里的候选（例如被人工合并）从观察池移除，避免重复。
-  poolOut = poolOut.filter((e) => !existingKeys.has(normalize(e.url)));
+  poolOut = poolOut.filter((e) => !liveKeys.has(normalize(e.url)));
 
   // ---------- 4. 自动转正 ----------
   log('\n--- 4. 自动转正 ---');
@@ -337,6 +487,7 @@ async function main() {
   const cap = Math.min(MAX_ADD_PER_RUN, room);
   const promotions = [];
   const skippedPromotions = [];
+  const sameLibHolds = new Map(); // URL → { sameAs, name }
 
   if (eligible.length && cap > 0) {
     // 同库判断要用现有清单的片名指纹；只在确实有候选可转正时才去探测。
@@ -348,6 +499,7 @@ async function main() {
 
     const keptKeys2 = new Set(keptBase.map((s) => normalize(s.url)));
     const keptHosts2 = new Set(keptBase.map((s) => hostOf(s.url)).filter(Boolean));
+    const takenNames = new Set(keptBase.map((s) => s.name));
 
     for (const e of eligible) {
       if (promotions.length >= cap) {
@@ -364,29 +516,44 @@ async function main() {
         const same = keptFp.find((f) => jaccard(titles, f.titles) >= SAME_LIB_JACCARD);
         if (same) {
           skippedPromotions.push({ e, why: `与 ${same.name} 同库（Jaccard ${jaccard(titles, same.titles).toFixed(2)}）` });
+          sameLibHolds.set(key, { sameAs: same.url, name: same.name });
+          log(`  挂起 ${e.name}：与 ${same.name} 同库，${HOLD_REPROBE_DAYS} 天后复测`);
           continue;
         }
         keptFp.push({ url: e.url, name: e.name, titles });
       }
 
-      promotions.push({ ...e, titles });
+      const name = uniqueName(e.name, takenNames);
+      if (name !== e.name) log(`  ✓ 转正 ${e.name} → 改名 ${name}（清单里已有同名源）`);
+      else log(`  ✓ 转正 ${e.name}（${e.from}，hits=${e.hits}，观察 ${e.okDays} 天）`);
+      takenNames.add(name);
+      promotions.push({ ...e, name, titles });
       keptKeys2.add(key);
       if (host) keptHosts2.add(host);
-      log(`  ✓ 转正 ${e.name}（${e.from}，hits=${e.hits}，观察 ${e.okDays} 天）`);
     }
-    for (const s of skippedPromotions) log(`  跳过 ${s.e.name}：${s.why}`);
+    for (const s of skippedPromotions) {
+      if (!sameLibHolds.has(normalize(s.e.url))) log(`  跳过 ${s.e.name}：${s.why}`);
+    }
   } else if (eligible.length && cap <= 0) {
     log(`  已有 ${keptBase.length} 个，达到总量上限 ${MAX_TOTAL}，本次不再新增`);
   } else {
     log('  没有观察期满的候选');
   }
 
+  // 同库判定 → 真正落到池子里记挂起（改名只在转正时做，池里保持原名）。
+  if (sameLibHolds.size) {
+    poolOut = poolOut.map((e) => {
+      const h = sameLibHolds.get(normalize(e.url));
+      return h ? holdForSameLib(e, h.sameAs, day) : e;
+    });
+  }
+
   const promotedKeys = new Set(promotions.map((p) => normalize(p.url)));
   poolOut = poolOut.filter((e) => !promotedKeys.has(normalize(e.url)));
 
-  // ---------- 5. 清理观察池 ----------
+  // ---------- 5. 清理观察池 + 上限兜底 ----------
   const dayMs = Date.parse(day);
-  const keptPool = [];
+  const keptPoolRaw = [];
   let pruned = 0;
   for (const e of poolOut) {
     const failed = e.okDays === 0 && e.firstFailedAt;
@@ -396,16 +563,22 @@ async function main() {
       log(`  清理观察池 ${e.name}（已失效 ${age} 天）`);
       continue;
     }
-    keptPool.push({
+    keptPoolRaw.push({
       name: e.name,
       url: e.url,
       from: e.from,
       firstSeenAt: e.firstSeenAt,
-      lastOkAt: e.lastOkAt,
+      ...(e.lastOkAt ? { lastOkAt: e.lastOkAt } : {}),
       okDays: e.okDays || 0,
       hits: e.hits || 0,
       ...(e.firstFailedAt ? { firstFailedAt: e.firstFailedAt } : {}),
+      ...(e.hold ? { hold: e.hold } : {}),
     });
+  }
+  const { kept: keptPool, evicted } = enforcePoolCap(keptPoolRaw);
+  if (evicted.length) {
+    log(`  观察池超过 ${POOL_MAX} 条，淘汰最弱 ${evicted.length} 个：`
+      + evicted.map((e) => `${e.name}（okDays=${e.okDays} hits=${e.hits}）`).join('、'));
   }
 
   // ---------- 6. 熔断与写回 ----------
@@ -418,14 +591,13 @@ async function main() {
 
   log('\n--- 6. 结果 ---');
   log(`  清单：${sources.length} → ${kept.length}（移出 ${dropped.length}，自动转正 ${promotions.length}）`);
-  log(`  观察池：${oldPool.length} → ${keptPool.length}（新进 ${freshOk.length}，清理 ${pruned}）`);
+  log(`  观察池：${oldPool.length} → ${keptPool.length}（新进 ${freshOk.length}，清理 ${pruned}，淘汰 ${evicted.length}）`);
 
   if (circuit) {
     log(`\n✗ 熔断：${circuit}；中止写入，保留原清单`);
     process.exit(1);
   }
 
-  // 写盘前自检：清单里只允许 name + url。
   const shapeError = selfCheckSources(kept);
   if (shapeError) {
     log(`\n✗ ${shapeError}，中止写入`);
@@ -448,11 +620,13 @@ async function main() {
 
   const reportText = buildReport({
     day, sources, kept, alive, dead, dropped, keptDead, geoBlocked,
-    promotions, skippedPromotions, pool: keptPool, upReport, pruned,
+    promotions, skippedPromotions, pool: keptPool, upReport, pruned, evicted,
   });
 
   if (DRY) {
-    log('\n（dry-run，未写任何文件）');
+    log('\n--- 报告预览（dry-run 只打印，不写任何文件）---');
+    log(reportText);
+    log('（dry-run，未写任何文件）');
     return;
   }
 
@@ -468,13 +642,18 @@ async function main() {
 }
 
 function buildReport({ day, sources, kept, alive, dead, dropped, keptDead, geoBlocked,
-  promotions, skippedPromotions, pool, upReport, pruned }) {
+  promotions, skippedPromotions, pool, upReport, pruned, evicted }) {
+  const heldSameLib = pool.filter((e) => e.hold && e.hold.kind === 'sameLib');
+  const heldLowHits = pool.filter((e) => e.hold && e.hold.kind === 'lowHits');
+  const observing = pool.filter((e) => !e.hold);
+
   const lines = [
     `# 点播源清单维护报告 · ${day}`,
     '',
     `- 清单：${sources.length} → **${kept.length}**（移出 ${dropped.length}，自动转正 ${promotions.length}）`,
     `- 可用 ${alive.length} / 本次失败 ${dead.length}`,
-    `- 观察池：**${pool.length}** 个${pruned ? `（清理 ${pruned} 个）` : ''}`,
+    `- 观察池：**${pool.length}** 个（正常观察 ${observing.length}，挂起 ${heldSameLib.length + heldLowHits.length}）`
+      + (pruned ? `（清理 ${pruned} 个）` : '') + (evicted.length ? `（上限淘汰 ${evicted.length} 个）` : ''),
     '',
   ];
 
@@ -506,19 +685,32 @@ function buildReport({ day, sources, kept, alive, dead, dropped, keptDead, geoBl
     for (const p of promotions) lines.push(`| ${p.name} | ${p.from} | ${p.hits} 条 | ${p.okDays} 天 |`);
     lines.push('');
   }
-  if (skippedPromotions.length) {
-    lines.push('## 观察期满但本轮跳过', '', '| 源 | 原因 |', '|---|---|');
-    for (const s of skippedPromotions) lines.push(`| ${s.e.name} | ${s.why} |`);
-    lines.push('');
+
+  // 挂起条目只给计数与名单，不逐条列 URL，避免每天刷屏。
+  const capSkipped = skippedPromotions.filter((s) => {
+    return !heldSameLib.concat(heldLowHits).some((e) => normalize(e.url) === normalize(s.e.url));
+  });
+  if (heldSameLib.length || heldLowHits.length || capSkipped.length) {
+    lines.push('## 本轮挂起', '');
+    if (heldSameLib.length) {
+      lines.push(`- 同库挂起 ${heldSameLib.length} 个：${heldSameLib.map((e) => e.name).join('、')}`);
+    }
+    if (heldLowHits.length) {
+      lines.push(`- 命中不足挂起 ${heldLowHits.length} 个：${heldLowHits.map((e) => e.name).join('、')}`);
+    }
+    if (capSkipped.length) {
+      lines.push(`- 观察期满但未转正 ${capSkipped.length} 个：${capSkipped.map((s) => s.e.name).join('、')}`);
+    }
+    lines.push('', `挂起条目每 ${HOLD_REPROBE_DAYS} 天复测一次；同库的参照源被移出清单后会自动解除。`, '');
   }
 
   lines.push('## 观察池现状', '');
-  if (pool.length === 0) {
-    lines.push('（空）', '');
+  if (observing.length === 0) {
+    lines.push('（无正常观察中的条目）', '');
   } else {
-    lines.push('| 源 | okDays | hits | 首次发现 |', '|---|---|---|---|');
-    for (const e of pool) {
-      lines.push(`| ${e.name} | ${e.okDays} 天 | ${e.hits} | ${e.firstSeenAt || '-'} |`);
+    lines.push('| 源 | 地址 | okDays | hits | 首次发现 |', '|---|---|---|---|---|');
+    for (const e of observing) {
+      lines.push(`| ${e.name} | ${e.url} | ${e.okDays} 天 | ${e.hits} | ${e.firstSeenAt || '-'} |`);
     }
     lines.push('');
   }
