@@ -1,8 +1,8 @@
 {
   "fails": {
     "https://ys.cxkjg.cn/api/provide/vod": {
-      "days": 1,
-      "last": "2026-12-10"
+      "days": 2,
+      "last": "2026-12-11"
     }
   },
   "dropped": [],
