@@ -1,11 +1,14 @@
 {
-  "fails": {
-    "https://ys.cxkjg.cn/api/provide/vod": {
-      "days": 2,
-      "last": "2026-12-11"
+  "fails": {},
+  "dropped": [
+    {
+      "name": "创享影视",
+      "url": "https://ys.cxkjg.cn/api/provide/vod",
+      "droppedAt": "2026-12-12",
+      "reason": "HTTP 502",
+      "failDays": 3
     }
-  },
-  "dropped": [],
+  ],
   "added": [
     {
       "name": "魔都资源",
