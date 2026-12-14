@@ -5,52 +5,87 @@
     "from": "applecms-sources",
     "firstSeenAt": "2026-12-05",
     "okDays": 0,
-    "hits": 1
+    "hits": 1,
+    "hold": {
+      "kind": "lowHits",
+      "since": "2026-12-14",
+      "nextProbeAt": "2026-12-21"
+    }
   },
   {
     "name": "光速资源",
     "url": "https://api.guangsuapi.com/api.php/provide/vod/",
     "from": "applecms-sources",
     "firstSeenAt": "2026-12-05",
-    "lastOkAt": "2026-12-07",
-    "okDays": 3,
-    "hits": 7
+    "lastOkAt": "2026-12-14",
+    "okDays": 4,
+    "hits": 7,
+    "hold": {
+      "kind": "sameLib",
+      "since": "2026-12-14",
+      "nextProbeAt": "2026-12-21",
+      "sameAs": "https://www.hongniuzy2.com/api.php/provide/vod"
+    }
   },
   {
     "name": "虎牙资源",
     "url": "https://www.huyaapi.com/api.php/provide/vod/",
     "from": "applecms-sources",
     "firstSeenAt": "2026-12-05",
-    "lastOkAt": "2026-12-07",
-    "okDays": 3,
-    "hits": 7
+    "lastOkAt": "2026-12-14",
+    "okDays": 4,
+    "hits": 7,
+    "hold": {
+      "kind": "sameLib",
+      "since": "2026-12-14",
+      "nextProbeAt": "2026-12-21",
+      "sameAs": "https://www.hongniuzy2.com/api.php/provide/vod"
+    }
   },
   {
     "name": "量子资源",
     "url": "https://cj.lziapi.com/api.php/provide/vod/",
     "from": "applecms-sources",
     "firstSeenAt": "2026-12-06",
-    "lastOkAt": "2026-12-07",
-    "okDays": 2,
-    "hits": 20
+    "lastOkAt": "2026-12-14",
+    "okDays": 3,
+    "hits": 20,
+    "hold": {
+      "kind": "sameLib",
+      "since": "2026-12-14",
+      "nextProbeAt": "2026-12-21",
+      "sameAs": "https://lzizy1.com/api.php/provide/vod/"
+    }
   },
   {
     "name": "素博资源",
     "url": "https://subocaiji.com/api.php/provide/vod/",
     "from": "applecms-sources",
     "firstSeenAt": "2026-12-06",
-    "lastOkAt": "2026-12-07",
-    "okDays": 2,
-    "hits": 7
+    "lastOkAt": "2026-12-14",
+    "okDays": 3,
+    "hits": 7,
+    "hold": {
+      "kind": "sameLib",
+      "since": "2026-12-14",
+      "nextProbeAt": "2026-12-21",
+      "sameAs": "https://www.hongniuzy2.com/api.php/provide/vod"
+    }
   },
   {
     "name": "极速资源",
     "url": "https://jszyapi.com/api.php/provide/vod/",
     "from": "applecms-sources",
     "firstSeenAt": "2026-12-06",
-    "lastOkAt": "2026-12-07",
-    "okDays": 2,
-    "hits": 7
+    "lastOkAt": "2026-12-14",
+    "okDays": 3,
+    "hits": 7,
+    "hold": {
+      "kind": "sameLib",
+      "since": "2026-12-14",
+      "nextProbeAt": "2026-12-21",
+      "sameAs": "https://www.hongniuzy2.com/api.php/provide/vod"
+    }
   },
   {
     "name": "非凡资源",
@@ -59,7 +94,12 @@
     "firstSeenAt": "2026-12-06",
     "lastOkAt": "2026-12-06",
     "okDays": 0,
-    "hits": 1
+    "hits": 1,
+    "hold": {
+      "kind": "lowHits",
+      "since": "2026-12-14",
+      "nextProbeAt": "2026-12-21"
+    }
   },
   {
     "name": "电影天堂资源",
@@ -68,7 +108,12 @@
     "firstSeenAt": "2026-12-06",
     "lastOkAt": "2026-12-06",
     "okDays": 0,
-    "hits": 1
+    "hits": 1,
+    "hold": {
+      "kind": "lowHits",
+      "since": "2026-12-14",
+      "nextProbeAt": "2026-12-21"
+    }
   },
   {
     "name": "非凡",
@@ -77,6 +122,11 @@
     "firstSeenAt": "2026-12-06",
     "lastOkAt": "2026-12-06",
     "okDays": 0,
-    "hits": 1
+    "hits": 1,
+    "hold": {
+      "kind": "lowHits",
+      "since": "2026-12-14",
+      "nextProbeAt": "2026-12-21"
+    }
   }
 ]
