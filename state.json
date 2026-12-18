@@ -1,5 +1,10 @@
 {
-  "fails": {},
+  "fails": {
+    "https://api.maoyanapi.top/api.php/provide/vod": {
+      "days": 1,
+      "last": "2026-12-18"
+    }
+  },
   "dropped": [
     {
       "name": "创享影视",
