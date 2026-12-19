@@ -1,8 +1,12 @@
 {
   "fails": {
     "https://api.maoyanapi.top/api.php/provide/vod": {
+      "days": 2,
+      "last": "2026-12-19"
+    },
+    "https://api.ukuapi88.com/api.php/provide/vod/json": {
       "days": 1,
-      "last": "2026-12-18"
+      "last": "2026-12-19"
     }
   },
   "dropped": [
