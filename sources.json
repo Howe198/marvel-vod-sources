@@ -36,10 +36,6 @@
     "url": "https://subocj.com/api.php/provide/vod"
   },
   {
-    "name": "猫眼资源",
-    "url": "https://api.maoyanapi.top/api.php/provide/vod"
-  },
-  {
     "name": "最大资源",
     "url": "https://api.zuidapi.com/api.php/provide/vod/json"
   },

@@ -1,12 +1,8 @@
 {
   "fails": {
-    "https://api.maoyanapi.top/api.php/provide/vod": {
-      "days": 2,
-      "last": "2026-12-19"
-    },
     "https://api.ukuapi88.com/api.php/provide/vod/json": {
-      "days": 1,
-      "last": "2026-12-19"
+      "days": 0,
+      "last": "2026-12-20"
     }
   },
   "dropped": [
@@ -15,6 +11,13 @@
       "url": "https://ys.cxkjg.cn/api/provide/vod",
       "droppedAt": "2026-12-12",
       "reason": "HTTP 502",
+      "failDays": 3
+    },
+    {
+      "name": "猫眼资源",
+      "url": "https://api.maoyanapi.top/api.php/provide/vod",
+      "droppedAt": "2026-12-20",
+      "reason": "HTTP 500",
       "failDays": 3
     }
   ],
